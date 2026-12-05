@@ -28,3 +28,83 @@ Modern application-layer proxies must protect backend servers from abusive traff
 | **Member 2** | QoS Policing & Traffic Shaping | `TokenBucketLimiter`, `LeakyBucketPacer` |
 | **Member 3** | QoS Scheduling & Web Caching | `WeightedFairQueueScheduler`, `HttpWebCache` |
 | **Member 4** | Transport Layer, Failover & Verification | `BackendNode`, `BackendPoolManager`, `ReverseProxyServer`, `TrafficSimulator` |
+
+## Architecture Flow
+
+```text
+Client (Raw TCP)
+  │
+  ▼
+ReverseProxyServer (:8080)
+  ├──► HttpMessageParser (HTTP/1.1 start-line, headers, Content-Length)
+  ├──► TokenBucketLimiter (Per-client policing -> 429 + Retry-After)
+  ├──► HttpWebCache (GET 15s TTL -> X-Cache: HIT | MISS)
+  ├──► WeightedFairQueueScheduler (HIGH:4, NORMAL:2, LOW:1)
+  ├──► LeakyBucketPacer (Fixed-interval outbound shaping)
+  └──► BackendPoolManager (Round-robin + SO_TIMEOUT + 2s heartbeat)
+          ├──► BackendNode (:9001)
+          ├──► BackendNode (:9002)
+          └──► BackendNode (:9003)
+```
+
+## Windows Compile & Run Commands
+
+```powershell
+# Compile all 11 classes into out/
+.\scripts\compile.ps1
+
+# Run full 4-scenario automated demo (auto-cleans all Java processes)
+.\scripts\run-demo.ps1
+```
+
+## Verified Execution Logs (`scripts/run-demo.ps1`)
+
+```text
+[compile.ps1] Compiling 11 Java files into out/...
+[compile.ps1] Compilation succeeded.
+[run-demo.ps1] Starting BackendNode 9001, 9002, 9003...
+[Backend-9001] Listening on TCP port 9001
+[Backend-9002] Listening on TCP port 9002
+[Backend-9003] Listening on TCP port 9003
+[run-demo.ps1] Port 8080 is in use on this host; using port 8081 for demo.
+[run-demo.ps1] Starting ReverseProxyServer on port 8081...
+[Sluice] ReverseProxyServer listening on TCP port 8081
+[run-demo.ps1] Running Scenarios 1, 2, and 3...
+
+=== SCENARIO 1: QoS Token Bucket Isolation ===
++-----------------+-------+--------+--------+-------------+
+| Client          | Total | 200 OK | 429    | Retry-After |
++-----------------+-------+--------+--------+-------------+
+| normal-client   |     6 |      6 |      0 | -           |
+| abusive-client  |    18 |     12 |      6 | 1s          |
++-----------------+-------+--------+--------+-------------+
+
+=== SCENARIO 2: HTTP Web Caching (TTL = 15s) ===
++-----+---------------+--------+------------+--------------+
+| Req | Path          | Status | X-Cache    | Latency (ms) |
++-----+---------------+--------+------------+--------------+
+|   1 | /api/catalog  |    200 | MISS       |        42.79 |
+|   2 | /api/catalog  |    200 | HIT        |         1.43 |
+|   3 | /api/catalog  |    200 | HIT        |         1.37 |
+|   4 | /api/catalog  |    200 | HIT        |         1.51 |
+|   5 | /api/catalog  |    200 | HIT        |         1.70 |
++-----+---------------+--------+------------+--------------+
+
+=== SCENARIO 3: Weighted Fair Queueing (4:2:1) ===
++----------+--------+------------+
+| Priority | Weight | 200 OK Cnt |
++----------+--------+------------+
+| HIGH     |      4 |          6 |
+| NORMAL   |      2 |          6 |
+| LOW      |      1 |          6 |
++----------+--------+------------+
+
+[run-demo.ps1] Stopping BackendNode 9002 to simulate mid-flight crash...
+[run-demo.ps1] Running Scenario 4 (Failover)...
+
+=== SCENARIO 4: TCP Socket Timeout Failover (Backend 9002 DOWN) ===
+Total Requests: 6 | 200 OK: 6 | Distribution: {backend-9002=2, backend-9003=2, backend-9001=2}
+
+[run-demo.ps1] All 4 scenarios completed.
+[run-demo.ps1] Cleaning up spawned Java processes...
+```

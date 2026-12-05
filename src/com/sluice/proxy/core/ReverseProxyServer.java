@@ -53,8 +53,9 @@ public class ReverseProxyServer {
         dispatcher.setDaemon(true);
         dispatcher.start();
 
-        try (ServerSocket server = new ServerSocket(ProxyConfig.PROXY_PORT)) {
-            System.out.println("[Sluice] ReverseProxyServer listening on TCP port " + ProxyConfig.PROXY_PORT);
+        int port = Integer.getInteger("sluice.port", ProxyConfig.PROXY_PORT);
+        try (ServerSocket server = new ServerSocket(port)) {
+            System.out.println("[Sluice] ReverseProxyServer listening on TCP port " + port);
             while (true) {
                 Socket client = server.accept();
                 clientPool.submit(() -> handleClient(client));

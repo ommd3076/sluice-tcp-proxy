@@ -42,16 +42,18 @@ public class TrafficSimulator {
         if (scenarios.contains("4")) runScenario4Failover();
     }
 
+    private static final int PROXY_PORT = Integer.getInteger("sluice.port", ProxyConfig.PROXY_PORT);
+
     private static HttpMessage sendRequest(String path, String clientId, String priority) throws IOException {
         StringBuilder sb = new StringBuilder();
         sb.append("GET ").append(path).append(" HTTP/1.1\r\n");
-        sb.append("Host: 127.0.0.1:").append(ProxyConfig.PROXY_PORT).append("\r\n");
+        sb.append("Host: 127.0.0.1:").append(PROXY_PORT).append("\r\n");
         if (clientId != null) sb.append("X-Client-ID: ").append(clientId).append("\r\n");
         if (priority != null) sb.append("X-Priority: ").append(priority).append("\r\n");
         sb.append("Connection: close\r\n\r\n");
 
         try (Socket s = new Socket()) {
-            s.connect(new InetSocketAddress("127.0.0.1", ProxyConfig.PROXY_PORT), 2000);
+            s.connect(new InetSocketAddress("127.0.0.1", PROXY_PORT), 2000);
             s.setSoTimeout(5000);
             s.getOutputStream().write(sb.toString().getBytes());
             s.getOutputStream().flush();
