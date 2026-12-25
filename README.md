@@ -1,24 +1,92 @@
 # Sluice
 
-**Sluice: QoS-Aware HTTP/TCP Proxy Server with Token Bucket Policing, Weighted Fair Queueing, and Web Caching**
+A QoS-aware HTTP/1.1 reverse proxy in plain Java, built directly on TCP sockets. It limits abusive clients, sends urgent requests first without starving the rest, caches responses, and keeps working when a backend dies. Its settings can be changed while it runs, and a change that was acknowledged survives a crash.
 
-A pure-Java (JDK 17+, zero external dependencies) Computer Networks Lab Open Ended Experiment (OEE) built exclusively on raw TCP sockets (`ServerSocket`, `Socket`, `InputStream`, `OutputStream`).
+Java 17 or newer. No dependencies, not even for tests. It began as a Computer Networks lab project (open-ended experiment).
 
-## Problem Statement
+## Try it
 
-Modern application-layer proxies must protect backend servers from abusive traffic bursts, prioritize latency-sensitive requests without starving background traffic, reduce redundant backend round-trips via caching, and survive backend node crashes transparently. Sluice implements all four capabilities from scratch using raw TCP sockets and manual HTTP/1.1 framing.
+```powershell
+.\scripts\run-demo.ps1     # 3 backends, the proxy and 4 scenarios; exits 1 if any expectation fails
+.\scripts\test.ps1         # 242 tests
+```
 
-## Four CN Syllabus Pillars
+On Linux or macOS: `bash scripts/test.sh`. The demo script is for Windows.
 
-1. **Congestion Control & Traffic Shaping (QoS)**
-   - **Token Bucket Policing (`TokenBucketLimiter`)**: Per-client rate limiting keyed by `X-Client-ID` (or client IP), using monotonic `System.nanoTime()` refill math. Abusive bursts are rejected immediately with `429 Too Many Requests` and a calculated `Retry-After` header.
-   - **Leaky Bucket Shaping (`LeakyBucketPacer`)**: Smooths outbound dispatch rate toward backend nodes using a fixed leak interval.
-2. **QoS Packet Scheduling (`WeightedFairQueueScheduler`)**
-   - Manages 3 priority queues (`HIGH`, `NORMAL`, `LOW` via `X-Priority`) using a **4:2:1** Weighted Fair Queueing / Deficit Round-Robin cycle so high-priority traffic is protected while `LOW` remains starvation-free.
-3. **Transport Layer Socket Programming & Failover (`ReverseProxyServer`, `BackendPoolManager`, `BackendNode`)**
-   - Multithreaded `ServerSocket` listener on port `8080`, round-robin selection over backends (`9001`, `9002`, `9003`), `SO_TIMEOUT` + connect timeouts, transparent retry on socket failure, and a 2-second TCP handshake heartbeat for auto-recovery.
-4. **Application Layer Protocol Framing & Web Caching (`HttpMessage`, `HttpMessageParser`, `HttpWebCache`)**
-   - Manual HTTP/1.1 start-line, header, and `Content-Length` body parsing over raw TCP streams, plus a thread-safe 15-second TTL in-memory `GET` cache injecting `X-Cache: HIT|MISS`, `X-Served-By`, and `X-QoS-Priority`.
+## How a request moves through it
+
+```text
+client
+  |  HttpMessageParser            strict HTTP/1.1; bad or oversized input gets 400, 408, 413, 431, 501 or 505
+  |  TokenBucketLimiter           one bucket per client address; empty bucket gets 429 with Retry-After
+  |  HttpWebCache                 fresh copy: answered here. 50 equal misses cause 1 backend call
+  |  WeightedFairQueueScheduler   HIGH : NORMAL : LOW = 4 : 2 : 1 (X-Priority header); full queue gets 503
+  |  LeakyBucketPacer             even spacing between requests sent to backends
+  v  BackendPoolManager           round robin, health checks, failover, deadlines (502, 503, 504)
+backend 9001, 9002, 9003
+```
+
+What it takes care of:
+
+- **A POST is never sent twice.** Another backend is tried only if the connection was never made, or if the method can be repeated safely (GET, HEAD, OPTIONS, PUT, DELETE).
+- **Private answers stay private.** Nothing with `Set-Cookie`, `Authorization`, `Cookie`, `private` or `no-store` is cached or shared. `Vary` is respected, and a write to an address drops its cached copy.
+- **Clients cannot dodge the limiter.** `X-Client-ID` is ignored unless `trustClientIdHeader` is on. Turn it on only behind something that sets the header itself. The demo does.
+- **Ambiguous requests are refused.** `Content-Length` together with `Transfer-Encoding`, repeated lengths and bare line feeds get 400 and never reach a backend.
+- **One slow answer does not take a backend out.** It takes 3 failed health checks or connections in a row to mark it down, and 2 good checks to bring it back.
+
+## Run it
+
+```powershell
+.\scripts\compile.ps1
+java -cp out com.sluice.proxy.backend.BackendNode 9001      # a sample backend; repeat for 9002 and 9003
+java "-Dsluice.port=8080" "-Dsluice.config.journal=config.journal" "-Dsluice.admin.tokenFile=admin.token" -cp out com.sluice.proxy.core.ReverseProxyServer
+```
+
+| Option | Meaning |
+|---|---|
+| `sluice.port` | Proxy port, default 8080 |
+| `sluice.config.journal` | File that keeps the settings. Without it they live in memory |
+| `sluice.admin.tokenFile` | File with a secret of at least 32 characters. Without it the admin port stays off |
+| `sluice.admin.port` | Admin port, default 8082, on 127.0.0.1 only |
+| `sluice.trustClientId` | `true` accepts `X-Client-ID`, in a new journal or in memory |
+
+A problem at start-up prints one line and exits with code 2.
+
+## Change settings while it runs
+
+```bash
+TOKEN=$(cat admin.token)
+curl -i -H "Authorization: Bearer $TOKEN" localhost:8082/config > current.txt    # note the ETag, for example "0"
+curl -X PUT -H "Authorization: Bearer $TOKEN" -H 'If-Match: "0"' --data-binary @new.json localhost:8082/config
+curl -H "Authorization: Bearer $TOKEN" localhost:8082/metrics
+```
+
+`PUT` takes the complete JSON document: rate limits, weights, pacing, cache limits, timeouts, health checks and backends. An invalid document gets 400 with every problem listed. If somebody else changed the settings first, you get 409 and nothing is overwritten.
+
+## ACID: what is guaranteed, and what is not
+
+The settings are the only state worth keeping on disk, so they are the only state with full ACID guarantees. Each change is one record (length, CRC32C, JSON) in an append-only journal. It is written, forced to disk, made active, and only then acknowledged.
+
+| Property | Guarantee | Test |
+|---|---|---|
+| Atomicity | A change happens completely or not at all. An unfinished last record is cut off | Journal cut at every byte offset; failures injected into write, force and truncate |
+| Consistency | Invalid settings change nothing. A journal damaged in the middle, or in its only record, stops start-up | One bit flipped at every byte |
+| Isolation | Two admins cannot overwrite each other. One request uses one version of the settings from start to end | 50 parallel changes to one version: 1 succeeds, 49 get 409 |
+| Durability | An acknowledged change survives a killed process | Child JVMs killed by force during writes and compaction, then restarted |
+
+Token buckets, queues, cache and health live in memory on purpose. They are safe under concurrency and start fresh after a restart. Requests are not logged to disk.
+
+## Limits
+
+- One request per connection. No TLS, HTTP/2 or WebSockets, so put a TLS proxy in front for public use.
+- At most 256 client connections at once and no limit per address, so one client can use them all for up to 10 seconds.
+- Bodies are held in memory, up to 8 MB each.
+- Damage to the very last of several records looks the same as an unfinished write, so that one change is dropped.
+- The crash tests kill the process. They do not cut the power, where durability also depends on the disk honouring a forced write. On Windows, Java cannot force a directory entry.
+
+## Files
+
+`protocol` parsing, `qos` token and leaky buckets, `scheduling` fair queue, `cache`, `backend` pool and sample server, `config` settings and journal, `core` proxy and admin server, `test` the traffic simulator. Tests are in `test/`, the locked plan is in [PLAN.md](PLAN.md), and lab notes are in [docs/VIVA_GUIDE.md](docs/VIVA_GUIDE.md).
 
 ## 4-Member Team Split (Lab Viva)
 
@@ -28,83 +96,3 @@ Modern application-layer proxies must protect backend servers from abusive traff
 | **Member 2** | QoS Policing & Traffic Shaping | `TokenBucketLimiter`, `LeakyBucketPacer` |
 | **Member 3** | QoS Scheduling & Web Caching | `WeightedFairQueueScheduler`, `HttpWebCache` |
 | **Member 4** | Transport Layer, Failover & Verification | `BackendNode`, `BackendPoolManager`, `ReverseProxyServer`, `TrafficSimulator` |
-
-## Architecture Flow
-
-```text
-Client (Raw TCP)
-  │
-  ▼
-ReverseProxyServer (:8080)
-  ├──► HttpMessageParser (HTTP/1.1 start-line, headers, Content-Length)
-  ├──► TokenBucketLimiter (Per-client policing -> 429 + Retry-After)
-  ├──► HttpWebCache (GET 15s TTL -> X-Cache: HIT | MISS)
-  ├──► WeightedFairQueueScheduler (HIGH:4, NORMAL:2, LOW:1)
-  ├──► LeakyBucketPacer (Fixed-interval outbound shaping)
-  └──► BackendPoolManager (Round-robin + SO_TIMEOUT + 2s heartbeat)
-          ├──► BackendNode (:9001)
-          ├──► BackendNode (:9002)
-          └──► BackendNode (:9003)
-```
-
-## Windows Compile & Run Commands
-
-```powershell
-# Compile all 11 classes into out/
-.\scripts\compile.ps1
-
-# Run full 4-scenario automated demo (auto-cleans all Java processes)
-.\scripts\run-demo.ps1
-```
-
-## Verified Execution Logs (`scripts/run-demo.ps1`)
-
-```text
-[compile.ps1] Compiling 11 Java files into out/...
-[compile.ps1] Compilation succeeded.
-[run-demo.ps1] Starting BackendNode 9001, 9002, 9003...
-[Backend-9001] Listening on TCP port 9001
-[Backend-9002] Listening on TCP port 9002
-[Backend-9003] Listening on TCP port 9003
-[run-demo.ps1] Port 8080 is in use on this host; using port 8081 for demo.
-[run-demo.ps1] Starting ReverseProxyServer on port 8081...
-[Sluice] ReverseProxyServer listening on TCP port 8081
-[run-demo.ps1] Running Scenarios 1, 2, and 3...
-
-=== SCENARIO 1: QoS Token Bucket Isolation ===
-+-----------------+-------+--------+--------+-------------+
-| Client          | Total | 200 OK | 429    | Retry-After |
-+-----------------+-------+--------+--------+-------------+
-| normal-client   |     6 |      6 |      0 | -           |
-| abusive-client  |    18 |     12 |      6 | 1s          |
-+-----------------+-------+--------+--------+-------------+
-
-=== SCENARIO 2: HTTP Web Caching (TTL = 15s) ===
-+-----+---------------+--------+------------+--------------+
-| Req | Path          | Status | X-Cache    | Latency (ms) |
-+-----+---------------+--------+------------+--------------+
-|   1 | /api/catalog  |    200 | MISS       |        42.79 |
-|   2 | /api/catalog  |    200 | HIT        |         1.43 |
-|   3 | /api/catalog  |    200 | HIT        |         1.37 |
-|   4 | /api/catalog  |    200 | HIT        |         1.51 |
-|   5 | /api/catalog  |    200 | HIT        |         1.70 |
-+-----+---------------+--------+------------+--------------+
-
-=== SCENARIO 3: Weighted Fair Queueing (4:2:1) ===
-+----------+--------+------------+
-| Priority | Weight | 200 OK Cnt |
-+----------+--------+------------+
-| HIGH     |      4 |          6 |
-| NORMAL   |      2 |          6 |
-| LOW      |      1 |          6 |
-+----------+--------+------------+
-
-[run-demo.ps1] Stopping BackendNode 9002 to simulate mid-flight crash...
-[run-demo.ps1] Running Scenario 4 (Failover)...
-
-=== SCENARIO 4: TCP Socket Timeout Failover (Backend 9002 DOWN) ===
-Total Requests: 6 | 200 OK: 6 | Distribution: {backend-9002=2, backend-9003=2, backend-9001=2}
-
-[run-demo.ps1] All 4 scenarios completed.
-[run-demo.ps1] Cleaning up spawned Java processes...
-```
