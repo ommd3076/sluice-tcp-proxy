@@ -4,7 +4,7 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$repo_root"
 
-"$repo_root/scripts/build.sh"
+bash "$repo_root/scripts/build.sh"
 
 find test -name '*.java' > out/test-sources.txt
 echo "[test.sh] Compiling $(wc -l < out/test-sources.txt) test files..."
