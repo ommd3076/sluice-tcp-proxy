@@ -36,6 +36,17 @@ public final class ProxyConfig {
     // Application Layer Web Cache
     public static final long CACHE_TTL_MS = 15_000L;
     public static final int CACHE_MAX_ENTRIES = 128;
+    public static final long CACHE_MAX_BYTES = 64L * 1024 * 1024;
+    public static final int CACHE_MAX_ENTRY_BYTES = 1024 * 1024;
+
+    // Runtime defaults (ConfigSnapshot.defaults)
+    public static final int MAX_CLIENTS = 10_000;
+    public static final int REQUEST_TIMEOUT_MS = 5_000;
+    public static final int CLIENT_HEAD_TIMEOUT_MS = 10_000;
+    public static final int HEALTH_FAILURES = 3;
+    public static final int HEALTH_SUCCESSES = 2;
+    public static final String HEALTH_PATH = "/health";
+    public static final boolean TRUST_CLIENT_ID_HEADER = false;
 
     // Simulated Backend Work Delay (ms)
     public static final int BACKEND_WORK_DELAY_MS = 35;
