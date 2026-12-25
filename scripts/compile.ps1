@@ -1,3 +1,4 @@
+param()
 $ErrorActionPreference = "Stop"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -14,7 +15,7 @@ try {
     }
 
     Write-Host "[compile.ps1] Compiling $($sources.Count) Java files into out/..."
-    & javac -d out $sources
+    & javac --release 17 -Xlint:all -Werror -d out $sources
     if ($LASTEXITCODE -ne 0) {
         throw "javac failed with exit code $LASTEXITCODE"
     }
