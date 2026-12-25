@@ -38,8 +38,10 @@ public class BackendNode {
             if (req == null) {
                 return;
             }
-            // Simulate backend processing latency so cache speedups are measurable
-            Thread.sleep(ProxyConfig.BACKEND_WORK_DELAY_MS);
+            if (!"/health".equals(req.getPath())) {
+                // Simulate backend processing latency so cache speedups are measurable
+                Thread.sleep(ProxyConfig.BACKEND_WORK_DELAY_MS);
+            }
 
             String body = String.format(
                     "{\"backend\":\"backend-%d\",\"path\":\"%s\",\"timestamp\":\"%s\"}%n",
