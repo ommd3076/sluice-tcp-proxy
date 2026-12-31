@@ -401,6 +401,9 @@ public class ReverseProxyServer implements AutoCloseable {
         } catch (TimeoutException e) {
             task.abandon(scheduler, p);
             throw e;
+        } catch (InterruptedException e) {
+            task.abandon(scheduler, p);
+            throw e;
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
             if (cause instanceof Error error) {

@@ -5,6 +5,7 @@ import com.sluice.proxy.config.ProxyConfig;
 import java.util.ArrayDeque;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
@@ -25,7 +26,7 @@ public class WeightedFairQueueScheduler<T> {
             if (value == null || value.isBlank()) {
                 return NORMAL;
             }
-            return switch (value.trim().toUpperCase()) {
+            return switch (value.trim().toUpperCase(Locale.ROOT)) {
                 case "HIGH" -> HIGH;
                 case "LOW" -> LOW;
                 default -> NORMAL;

@@ -6,6 +6,7 @@ import com.sluice.proxy.testing.T;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
@@ -280,6 +281,21 @@ public final class WfqTests {
             T.throwsA(IllegalArgumentException.class, () -> new WeightedFairQueueScheduler<String>(0, 4, 2, 1));
             T.throwsA(IllegalArgumentException.class, () -> new WeightedFairQueueScheduler<String>(10, 4, 2, 1)
                     .reconfigure(10, 4, -1, 1));
+        });
+
+        T.test("wfq: Priority.fromHeader parses case-insensitively under any locale", () -> {
+            Locale prev = Locale.getDefault();
+            try {
+                Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+                T.eq(Priority.HIGH, Priority.fromHeader("high"), "lowercase high in tr-TR");
+                T.eq(Priority.HIGH, Priority.fromHeader("  High "), "mixed case high");
+                T.eq(Priority.LOW, Priority.fromHeader("low"), "lowercase low");
+                T.eq(Priority.NORMAL, Priority.fromHeader("normal"), "normal");
+                T.eq(Priority.NORMAL, Priority.fromHeader(null), "null defaults to normal");
+                T.eq(Priority.NORMAL, Priority.fromHeader("  "), "blank defaults to normal");
+            } finally {
+                Locale.setDefault(prev);
+            }
         });
     }
 
